@@ -5,6 +5,6 @@ let package = Package(
     platforms: [.macOS(.v14)],
     targets: [
         .target(name: "StreamCore"),
-        .target(name: "PhonePilot", dependencies: ["StreamCore"]),
+        .executableTarget(name: "PhonePilot", dependencies: ["StreamCore"]),
     ]
 )
