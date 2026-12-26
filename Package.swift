@@ -7,5 +7,6 @@ let package = Package(
         .target(name: "StreamCore"),
         .executableTarget(name: "PhonePilot", dependencies: ["StreamCore"]),
         .executableTarget(name: "phonectl", dependencies: ["StreamCore"]),
+        .executableTarget(name: "Checks", dependencies: ["StreamCore"], path: "Tests/StreamCoreTests")
     ]
 )
