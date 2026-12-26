@@ -1,0 +1,26 @@
+.DS_Store
+.build/
+.swiftpm/
+dist/
+*.xcodeproj/
+*.xcuserstate
+
+# Local development and runtime state
+.codegraph/
+.codex/
+.env
+.env.*
+*.log
+*.pid
+*.sock
+*.xcuserdata/
+xcuserdata/
+*.dSYM/
+*.mobileprovision
+*.p12
+*.p8
+*.pem
+*.key
+*.h264
+*.mov
+*.mp4
