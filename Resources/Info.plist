@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "https://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>org.phonepilot.PhonePilot</string>
+<key>CFBundleExecutable</key><string>PhonePilot</string>
+<key>CFBundleName</key><string>PhonePilot</string>
+<key>CFBundleDisplayName</key><string>PhonePilot</string>
+<key>CFBundleIconFile</key><string>PhonePilot.icns</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleShortVersionString</key><string>1.0.0</string>
+<key>CFBundleVersion</key><string>13</string>
+<key>LSMinimumSystemVersion</key><string>14.0</string>
+<key>NSHighResolutionCapable</key><true/>
+<key>NSCameraUsageDescription</key><string>仅通过 USB 实时读取 iPhone 屏幕视频，在本机识别文字。不使用 Mac 摄像头。</string>
+<key>NSBluetoothAlwaysUsageDescription</key><string>将 Mac 作为蓝牙键盘和指针，为已配对的 iPhone 发送输入。</string>
+<key>NSBluetoothPeripheralUsageDescription</key><string>为 iPhone 提供蓝牙键盘和指针。</string>
+</dict></plist>
