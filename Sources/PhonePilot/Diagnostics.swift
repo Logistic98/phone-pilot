@@ -48,6 +48,7 @@ struct DiagnosticSnapshot {
         info["permissions"] = ["camera":camera.rawValue,"bluetooth":bluetooth.rawValue]
         info["checks"] = checks.items.map(\.json)
         info["videoFramesSkipped"] = video.skippedFrames
+        info["videoRelay"] = video.relayStatus
         info["bluetoothPower"] = radio
         info["usbConnected"] = plugged
         info["nextStep"] = checks.blocker?.help ?? (checks.control.level == .ready ? nil : checks.control.help)

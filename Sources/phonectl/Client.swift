@@ -10,6 +10,10 @@ func connected() throws -> Int32 {
 }
 
 func request(_ command: JSON) throws -> JSON {
+    try CheckedTap.run(command, exchange:sendRequest)
+}
+
+private func sendRequest(_ command: JSON) throws -> JSON {
     var fd: Int32
     do { fd = try connected() } catch {
         guard command["op"] as? String == "status" else { throw Failure("PhonePilot 未运行，请先调用 iphone_status") }
@@ -34,14 +38,18 @@ func request(_ command: JSON) throws -> JSON {
     return try parse(IPC.readLine(fd,limit:256*1024))
 }
 
-func stream() throws {
-    guard isatty(STDOUT_FILENO) == 0 else { throw Failure("请将 H.264 标准输出接入播放器或解码器") }
+func stream(fast: Bool, local: Bool) throws {
+    guard isatty(STDOUT_FILENO) == 0 else { throw Failure("请将视频标准输出接入读取程序") }
     let fd = try connected()
     defer { close(fd) }
     // A subscribed stream can be silent during the bounded BLE recovery window.
     var limit = timeval(tv_sec: Int(ControlSession.reconnectWindow) + 5, tv_usec: 0)
     setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &limit, socklen_t(MemoryLayout<timeval>.size))
-    try IPC.write(fd,jsonData(["op":"video"]))
+    try IPC.write(fd,jsonData(["op":"video","fast":fast,"paced":fast || local,"local":local]))
+    if fast || local {
+        try VideoRelay.receive(fd) { try VideoRelay.writeFrame($0,to:STDOUT_FILENO) }
+        return
+    }
     var bytes = [UInt8](repeating:0,count:65536)
     var started = false
     while true {

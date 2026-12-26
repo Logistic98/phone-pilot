@@ -95,6 +95,7 @@ final class HIDPeripheral: NSObject, CBPeripheralManagerDelegate {
         queue.sync {
             guard valid(), let c = inputs[id], let central = centrals[host], manager.state == .poweredOn,
                   subscriptions[host]?.contains(ObjectIdentifier(c)) == true else { return false }
+            if !outbox.isEmpty { drain() }
             guard outbox.isEmpty, manager.updateValue(Data(bytes), for:c, onSubscribedCentrals:[central]) else {
                 waitingForCapacity = true
                 return false

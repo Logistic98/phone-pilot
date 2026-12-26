@@ -10,16 +10,17 @@ public struct ObservationRequest {
         guard let index = Int(exactly: frame) else { throw Failure("after 必须为非负整数") }
         after = index
         timeout = action.args["timeout"] == nil ? 2 : try action.number("timeout", range: 0...10)
-        if action.args["waitForText"] != nil {
-            guard let raw = action.args["waitForText"] as? String, raw.unicodeScalars.count <= 128 else {
-                throw Failure("waitForText 必须是 1 到 128 个字符的字符串")
-            }
-            let text = Self.normalize(raw)
-            guard !text.isEmpty else { throw Failure("waitForText 不能为空白") }
-            target = text
-        } else {
-            target = nil
+        target = try Self.phrase(in:action.args, key:"waitForText")
+    }
+
+    static func phrase(in args: JSON, key: String) throws -> String? {
+        guard let value = args[key] else { return nil }
+        guard let raw = value as? String, raw.unicodeScalars.count <= 128 else {
+            throw Failure("\(key) 必须是 1 到 128 个字符的字符串")
         }
+        let text = normalize(raw)
+        guard !text.isEmpty else { throw Failure("\(key) 不能为空白") }
+        return text
     }
 
     public func matches(frame: Int, elements: [JSON]) -> Bool {
@@ -32,7 +33,7 @@ public struct ObservationRequest {
         }
     }
 
-    private static func normalize(_ text: String) -> String {
+    static func normalize(_ text: String) -> String {
         text.folding(options: [.caseInsensitive, .widthInsensitive], locale: nil).filter { !$0.isWhitespace }
     }
 }

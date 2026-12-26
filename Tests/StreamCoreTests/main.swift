@@ -39,6 +39,75 @@ for bad: Any in [false, -1, 0.3, "1"] {
     rejects("invalid frame number") { _ = try ObservationRequest(Action(["op":"observe","after":bad])) }
 }
 rejects("invalid observation timeout") { _ = try ObservationRequest(Action(["op":"observe","timeout":10.1])) }
+do {
+    let plain: JSON = ["op":"tap","x":0.5,"y":0.5]
+    let guarded = plain.merging(["requireText":"open","waitForText":"ready"]) { $1 }
+    let label: JSON = ["text":"ＯＰＥＮ","x":0.5,"y":0.5,"w":0.2,"h":0.1]
+    let state: JSON = ["enabled":true,"pointerReady":true,"frames":5,"size":[300,600],"reconnectCount":0]
+    let before: JSON = ["ocrFrame":6,"ocrAgeMs":50,"size":[300,600],"reconnectCount":0,"elements":[label]]
+    let after: JSON = ["ocrFrame":9,"elements":[["text":"Now READY"]],"reconnectCount":0]
+    var calls = [JSON]()
+    func run(_ input: JSON, initial: JSON = [:], end: JSON? = nil) throws -> JSON {
+        calls = []
+        return try CheckedTap.run(input) { body in
+            calls.append(body)
+            switch body["op"] as? String {
+            case "status": return state
+            case "tap": return ["sent":"tap","after":8]
+            case "observe" where body["after"] as? Int == 5: return before.merging(initial) { $1 }
+            case "observe":
+                if end?["disconnect"] != nil { throw Failure("offline") }
+                return end ?? after
+            default: throw Failure("unknown command")
+            }
+        }
+    }
+    _ = try run(plain)
+    expect(calls.count == 1 && calls[0]["duration"] == nil, "fast tap has no observation overhead")
+    let result = try run(guarded)
+    expect(result["verified"] as? Bool == true && result["elements"] == nil,"only report verification")
+    expect(calls.count == 4 && calls[2]["duration"] as? Double == 0.12 && calls[3]["after"] as? Int == 8,"observe after tap")
+    _ = try run(plain.merging(["requireText":"open","duration":0.09]) { $1 })
+    expect(calls.count == 3 && calls[2]["duration"] as? Double == 0.09,"preserve explicit duration")
+    let invalid: [JSON] = [["x":true],["timeout":12],["duration":0],["requireText":" "],["waitForText":""]]
+    for change in invalid {
+        rejects("validate before dispatch") { _ = try run(guarded.merging(change) { $1 }) }
+        expect(calls.isEmpty,"invalid plan sent no input")
+    }
+    let failures: [JSON] = [["size":[600,300]],["ocrFrame":5],["ocrAgeMs":2000],["reconnectCount":1],
+        ["elements":[label,["text":"ready"]]],["elements":[label.merging(["x":0.1]) { $1 }]],
+        ["elements":[label.merging(["text":"reopen"]) { $1 }]]]
+    for scenario in failures {
+        rejects("reject changed target") { _ = try run(guarded,initial:scenario) }
+        expect(calls.count == 2,"changed target sent no input")
+    }
+    for mismatch: JSON in [["timeout":true],["disconnect":true],["error":"paused"],
+                           after.merging(["ocrFrame":8]) { $1 }, after.merging(["reconnectCount":1]) { $1 }] {
+        let reply = try run(guarded,end:mismatch)
+        expect(reply["verified"] as? Bool == false && reply["warning"] != nil && reply["sent"] != nil,"surface uncertainty")
+        expect(calls.filter { $0["op"] as? String == "tap" }.count == 1,"never replay")
+    }
+}
+
+do {
+    let xy: JSON = ["x":0.25,"y":0.5]
+    let color = xy.merging(["rgb":"94AF12","tolerance":4]) { $1 }
+    let target = try ColorTarget(color)
+    expect(target.matches((148,175,18)) && !target.matches((148,180,18)),"RGB tolerance")
+    let path = xy.merging(["duration":0.1,"hold":1.5]) { $1 }
+    let move = xy.merging(["path":[path,path],"when":[color],"stopWhen":[color]]) { $1 }
+    func plan(_ steps: [JSON]) throws -> Flow { try Flow(Action(["op":"flow","steps":steps])) }
+    expect(try plan([xy,move]).steps[1].duration == 3.2,"moves share one press")
+    rejects("no blind continuation") { _ = try plan([xy,xy]) }
+    rejects("invalid color") { _ = try ColorTarget(color.merging(["rgb":"FFFFFF00"]) { $1 }) }
+    rejects("invalid geometry") { _ = try FlowPoint(xy.merging(["y":false]) { $1 }) }
+    rejects("unknown keys") { _ = try plan([xy.merging(["delay":1]) { $1 }]) }
+    rejects("ambiguous timing") { _ = try plan([move.merging(["duration":1]) { $1 }]) }
+    rejects("deadline") { _ = try plan([move.merging(["path":Array(repeating:path,count:8)]) { $1 }]) }
+    rejects("step limit") { _ = try plan(Array(repeating:xy,count:9)) }
+    rejects("no empty batch") { _ = try plan([]) }
+}
+
 var fds: [Int32] = [-1,-1]
 expect(socketpair(AF_UNIX,SOCK_STREAM,0,&fds) == 0,"local socket pair")
 defer { close(fds[0]); close(fds[1]) }
@@ -312,7 +381,10 @@ let replies = try result.split(separator:10).map { try parse(Data($0)) }
 expect(replies.count == 6 && child.terminationStatus == 0, "notification is silent")
 expect((replies[0]["result"] as? JSON)?["protocolVersion"] as? String == "2025-06-18", "MCP handshake")
 let defs = (replies[1]["result"] as? JSON)?["tools"] as? [JSON] ?? []
-expect(Set(defs.compactMap{$0["name"] as? String}) == Set(["status","observe","tap","swipe","scroll","type","key","home","pause"].map{"iphone_"+$0}),"MCP surface")
+expect(Set(defs.compactMap{$0["name"] as? String}) == Set(["status","observe","flow","sample","tap","swipe","scroll","type","key","home","pause"].map{"iphone_"+$0}),"MCP surface")
+let tapSchema = defs.first { $0["name"] as? String == "iphone_tap" }?["inputSchema"] as? JSON
+let tapProps = tapSchema?["properties"] as? JSON
+expect(["requireText","waitForText","timeout"].allSatisfy { tapProps?[$0] != nil },"guarded tap schema")
 for reply in replies[2...4] { expect((reply["error"] as? JSON)?["code"] as? Int == -32602, "reject malformed tools") }
 expect(replies[5]["result"] != nil, "MCP ping")
 print("\(passed) checks passed")

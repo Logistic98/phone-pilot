@@ -1,4 +1,5 @@
 import Foundation
+import CoreVideo
 import StreamCore
 
 let hid = HIDPeripheral.shared
@@ -10,6 +11,13 @@ final class Live {
     private var revision = 0, count = 0
     private var last = 0.0, analyzed = 0.0
     private var recognitionUntil = 0.0
+    private var capacityWaits = 0, capacityTimeouts = 0, maxCapacityMs = 0
+    private var lastInput = -Double.infinity
+    var recentInput: Bool { lock.withLock { now - lastInput < 1 } }
+    func noteInput(_ token: Int) {
+        lock.withLock { if enabled && token == generation { lastInput = now } }
+    }
+    private var positioned = false
     private var pointerTiming: [String:Double]?
     private var dimensions = [0,0]
     private var firstFrameAtSize = 0
@@ -26,6 +34,7 @@ final class Live {
     }
     private var elements: [JSON] = []
     private var ocrFrame = 0
+    private var latest: CVPixelBuffer?
     private var timestamps = [Double]()
     private var fresh: Bool { running && last > 0 && now - last < 3 }
     var hasGrant: Bool { lock.withLock { control.peer != nil } }
@@ -40,9 +49,12 @@ final class Live {
     var lastFrameTime: Double { lock.withLock { last } }
 
     private func clearInput() {
+        latest = nil
         lock.broadcast()
         recognitionUntil = 0
         pointerTiming = nil
+        lastInput = -Double.infinity
+        positioned = false
         elements = []
         analyzed = 0
         ocrFrame = 0
@@ -101,6 +113,22 @@ final class Live {
         if let target = reconcile() { hid.releaseAll(target) }
     }
 
+    func noteCapacity(wait: Double, timedOut: Bool) {
+        lock.withLock {
+            capacityWaits += 1
+            if timedOut { capacityTimeouts += 1 }
+            maxCapacityMs = max(maxCapacityMs,Int((wait * 1000).rounded()))
+        }
+    }
+
+    func firstPosition(token: Int) -> Bool {
+        lock.withLock {
+            guard enabled && generation == token && !positioned else { return false }
+            positioned = true
+            return true
+        }
+    }
+
     func notePointer(token: Int, down: Double, up: Double) {
         lock.withLock {
             guard enabled, token == generation else { return }
@@ -134,11 +162,12 @@ final class Live {
         }
     }
 
-    func record(_ width: Int, _ height: Int) -> (Int, Int, Double)? {
+    func record(_ width: Int, _ height: Int, buffer: CVPixelBuffer? = nil) -> (Int, Int, Double)? {
         lock.withLock {
             guard running else { return nil }
             last = now
             count += 1
+            latest = enabled ? buffer : nil
             if dimensions[0] != width || dimensions[1] != height {
                 // A rotation invalidates screen coordinates, but not the USB session.
                 dimensions = [width,height]
@@ -151,6 +180,16 @@ final class Live {
             timestamps.append(last)
             timestamps.removeAll { last - $0 > 2 }
             return enabled ? (generation, count, last) : nil
+        }
+    }
+
+    // A bounded reference to the newest USB buffer only. Never wait for a
+    // decoder or Vision on the capture queue.
+    func pixels(_ token: Int, atSize first: Int) throws -> (Int,CVPixelBuffer) {
+        try lock.withLock {
+            guard enabled, token == generation, first == firstFrameAtSize,
+                  now - last < 0.4, let latest else { throw Failure("实时画面已失效，操作已停止") }
+            return (count, latest)
         }
     }
 
@@ -206,6 +245,7 @@ final class Live {
                            "inputMode":hasPointer ? "keyboard_pointer" : "keyboard",
                            "pointerReady":hasPointer, "peers":hosts, "hidReady":ready, "enabled":enabled, "revision":revision,
                            "ocrFrame":ocrFrame, "ocrAgeMs":analyzed == 0 ? -1 : Int((now-analyzed)*1000)]
+            r["hidBackpressure"] = ["waits":capacityWaits,"timeouts":capacityTimeouts,"maxWaitMs":maxCapacityMs]
             r["reconnecting"] = control.reconnecting
             r["reconnectCount"] = control.recoveries
             if let end = control.deadline { r["reconnectSeconds"] = max(0, Int(ceil(end - now))) }

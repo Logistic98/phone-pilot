@@ -57,7 +57,10 @@ final class Capture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
         if session != nil {
             live.reset("连接已断开")
             output?.setSampleBufferDelegate(nil, queue: nil)
-            frames.sync { output = nil }
+            frames.sync {
+                output = nil
+                video.resetFormat()
+            }
             DispatchQueue.main.async { self.display?(nil) }
             session?.stopRunning()
             session = nil
@@ -103,8 +106,11 @@ final class Capture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
     }
 
     func captureOutput(_ sender: AVCaptureOutput, didOutput sample: CMSampleBuffer, from connection: AVCaptureConnection) {
-        guard sender === output, let buffer = CMSampleBufferGetImageBuffer(sample),
-              let token = live.record(CVPixelBufferGetWidth(buffer), CVPixelBufferGetHeight(buffer)) else { return }
+        guard sender === output, let buffer = CMSampleBufferGetImageBuffer(sample) else { return }
+        guard let token = live.record(CVPixelBufferGetWidth(buffer), CVPixelBufferGetHeight(buffer), buffer:buffer) else {
+            video.resetFormat()
+            return
+        }
         video.feed(buffer, time: CMSampleBufferGetPresentationTimeStamp(sample), generation: token.0)
         guard now - lastAnalysis > 0.24, live.needsRecognition,
               slot.wait(timeout: .now()) == .success else { return }
