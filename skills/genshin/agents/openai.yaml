@@ -1,0 +1,4 @@
+interface:
+  display_name: "PhonePilot 原神与云原神"
+  short_description: "查攻略与战斗机制，结合实时画面选择队伍、规划路线并核验操作"
+  default_prompt: "用 $genshin 核对当前目标和相关攻略。需要操作时通过 PhonePilot 实时控制，并根据游戏画面核实进度。"

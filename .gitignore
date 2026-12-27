@@ -6,6 +6,7 @@ dist/
 *.xcuserstate
 
 # Local development and runtime state
+/.agents/skills/
 .codegraph/
 .codex/
 .env
@@ -24,3 +25,5 @@ xcuserdata/
 *.h264
 *.mov
 *.mp4
+__pycache__/
+*.pyc
