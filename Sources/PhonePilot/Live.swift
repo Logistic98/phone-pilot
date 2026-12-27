@@ -36,6 +36,15 @@ final class Live {
     private var ocrFrame = 0
     private var latest: CVPixelBuffer?
     private var timestamps = [Double]()
+    private var frameWaiters = 0
+    private struct ActiveDrag {
+        let id = UUID().uuidString
+        let deadline: Double
+        var seen: Int
+        var pending: Steering?
+        var releasing = false
+    }
+    private var drag: ActiveDrag?
     private var fresh: Bool { running && last > 0 && now - last < 3 }
     var hasGrant: Bool { lock.withLock { control.peer != nil } }
 
@@ -50,6 +59,7 @@ final class Live {
 
     private func clearInput() {
         latest = nil
+        drag = nil
         lock.broadcast()
         recognitionUntil = 0
         pointerTiming = nil
@@ -87,7 +97,7 @@ final class Live {
     }
 
     func enable() {
-        guard Permissions.granted else { return }
+        guard Permissions.granted, !USBMonitor.shared.snapshot.multiple else { return }
         lock.withLock {
             guard fresh else { return }
             control.enable(link, usb:usb)
@@ -97,7 +107,7 @@ final class Live {
     // Also called synchronously on the Bluetooth queue. Never call into HID
     // while holding the session lock. Return the peer that needs a neutral report.
     func reconcile(_ changed: InputLink? = nil) -> UUID? {
-        let allowed = Permissions.granted
+        let allowed = Permissions.granted && !USBMonitor.shared.snapshot.multiple
         return lock.withLock {
             if let changed { link = changed }
             let old = generation
@@ -126,6 +136,12 @@ final class Live {
             guard enabled && generation == token && !positioned else { return false }
             positioned = true
             return true
+        }
+    }
+
+    func invalidatePosition(token: Int) {
+        lock.withLock {
+            if generation == token { positioned = false }
         }
     }
 
@@ -172,6 +188,8 @@ final class Live {
                 // A rotation invalidates screen coordinates, but not the USB session.
                 dimensions = [width,height]
                 firstFrameAtSize = count
+                drag = nil
+                lock.broadcast()
                 elements = []
                 analyzed = 0
                 ocrFrame = 0
@@ -179,8 +197,83 @@ final class Live {
             }
             timestamps.append(last)
             timestamps.removeAll { last - $0 > 2 }
+            if frameWaiters > 0 { lock.broadcast() }
             return enabled ? (generation, count, last) : nil
         }
+    }
+
+    // Wake only consumers waiting for a new frame or an updated target.
+    // A short upper bound also detects a closed client when USB goes quiet.
+    func waitForMotion(_ token: Int, size: Int, after frame: Int?, until deadline: Double,
+                       acceptTarget: Bool = true) {
+        lock.lock()
+        if frame != nil { frameWaiters += 1 }
+        defer {
+            if frame != nil { frameWaiters -= 1 }
+            lock.unlock()
+        }
+        let end = min(deadline, now + 0.032, last + 0.4)
+        while enabled && generation == token && firstFrameAtSize == size &&
+                (frame == nil || frame == count) &&
+                (drag?.pending == nil || (!acceptTarget && drag?.releasing != true)) {
+            let delay = end - now
+            if delay <= 0 { break }
+            _ = lock.wait(until:Date(timeIntervalSinceNow:delay))
+        }
+    }
+
+    func beginSteering(_ token: Int, size: Int, until deadline: Double) throws {
+        try lock.withLock {
+            guard enabled, token == generation, firstFrameAtSize == size, drag == nil else {
+                throw Failure("拖动已中断")
+            }
+            drag = ActiveDrag(deadline:deadline,seen:count-1)
+        }
+    }
+
+    func endSteering() { lock.withLock { drag = nil } }
+
+    // Called under lock both when enqueuing and after a slow HID write.
+    private func freshSteeringFrame(_ frame: Int) -> Bool {
+        guard frame > 0, frame <= count else { return false }
+        let index = timestamps.count - 1 - (count - frame)
+        return timestamps.indices.contains(index) && now - timestamps[index] <= 0.25
+    }
+
+    func steer(_ command: Steering) throws -> JSON {
+        try lock.withLock {
+            guard enabled, var active = drag, command.gesture == active.id, !active.releasing,
+                  now < active.deadline else { throw Failure("手势已结束或不允许转向") }
+            if command.target != nil {
+                guard command.frame > active.seen, freshSteeringFrame(command.frame) else {
+                    throw Failure("画面过期或指令乱序，请读取新帧")
+                }
+                active.seen = command.frame
+            } else { active.releasing = true }
+            active.pending = command
+            drag = active
+            lock.broadcast()
+            return ["accepted":true,"remainingMs":max(0,Int((active.deadline-now)*1000))]
+        }
+    }
+
+    func takeSteering(acceptTarget: Bool) -> Steering? {
+        lock.withLock {
+            guard let active = drag, let pending = active.pending,
+                  acceptTarget || active.releasing else { return nil }
+            drag?.pending = nil
+            guard active.releasing || (now < active.deadline && freshSteeringFrame(pending.frame)) else { return nil }
+            return pending
+        }
+    }
+
+    private var steeringStatus: JSON? {
+        guard let active = drag, !active.releasing, now < active.deadline else { return nil }
+        return ["gesture":active.id,"remainingMs":max(0, Int((active.deadline-now)*1000))]
+    }
+
+    func steeringInfo(for frame: Int) -> JSON? {
+        lock.withLock { frame == count ? steeringStatus : nil }
     }
 
     // A bounded reference to the newest USB buffer only. Never wait for a
@@ -209,19 +302,29 @@ final class Live {
     func reverseLandscape() -> Bool {
         lock.withLock {
             oppositeLandscape.toggle()
+            if dimensions[0] > dimensions[1] {
+                firstFrameAtSize = count + 1
+                latest = nil
+                drag = nil
+                lock.broadcast()
+            }
             return oppositeLandscape
         }
     }
 
+    private var pointerAxes: PointerAxes {
+        .resolve(family:USBMonitor.shared.snapshot.family, landscape:dimensions[0] > dimensions[1],
+                 reversed:oppositeLandscape)
+    }
+
     func lease(expectedSize: [Int]? = nil) throws -> (UUID,Int,Int,PointerAxes,PointerDrag) {
         return try lock.withLock {
-            guard fresh else { throw Failure("USB 视频未就绪或已过期，请检查解锁和信任状态") }
+            guard fresh, count >= firstFrameAtSize else { throw Failure("USB 视频未就绪或已过期，请检查解锁和信任状态") }
             guard !control.reconnecting else { throw Failure("蓝牙正在自动重连，恢复后请重新观察画面") }
-            guard let target = link.ready else { throw Failure("请确认蓝牙已连接到一台 iPhone") }
+            guard let target = link.ready else { throw Failure("请确认蓝牙仅连接一台 iPhone 或 iPad") }
             guard enabled, target == control.peer else { throw Failure("已暂停，请在 PhonePilot 窗口允许控制") }
             if let expectedSize, dimensions != expectedSize { throw Failure("画面正在转向，请稍后再试") }
-            let axes: PointerAxes = dimensions[0] > dimensions[1] ?
-                (oppositeLandscape ? .oppositeLandscape : .landscape) : .portrait
+            let axes = pointerAxes
             return (target, generation, firstFrameAtSize, axes, PointerDrag(width:dimensions[0],height:dimensions[1],axes:axes))
         }
     }
@@ -231,6 +334,8 @@ final class Live {
             enabled && fresh && token == generation && (firstFrame == nil || firstFrame == firstFrameAtSize)
         }
     }
+
+    var frameNumber: Int { lock.withLock { count } }
 
     func status(vision: Bool = false) -> JSON {
         check()
@@ -248,6 +353,11 @@ final class Live {
             r["hidBackpressure"] = ["waits":capacityWaits,"timeouts":capacityTimeouts,"maxWaitMs":maxCapacityMs]
             r["reconnecting"] = control.reconnecting
             r["reconnectCount"] = control.recoveries
+            r["steering"] = steeringStatus
+            // Installed CLI and running app can come from separate builds.
+            r["flowFeatures"] = ["when", "stopWhen", "stopWhenGone", "steerable", "verify"]
+            r["reverseLandscape"] = oppositeLandscape
+            r["pointerMapping"] = pointerAxes.rawValue
             if let end = control.deadline { r["reconnectSeconds"] = max(0, Int(ceil(end - now))) }
             if let pointerTiming { r["lastMouseDispatch"] = pointerTiming }
             if vision && enabled && fresh && analyzed > 0 && now-analyzed < 3 { r["elements"] = elements }

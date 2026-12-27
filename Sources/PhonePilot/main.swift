@@ -9,6 +9,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private let picture = PreviewView()
     private let preview = AVCaptureVideoPreviewLayer()
     private var layout = PreviewLayout()
+    private var family: DeviceFamily?
+    private var reverse: NSMenuItem!
     private var transitioningFullScreen = false
     private let bar = ConnectionBar()
     private let state = NSTextField(labelWithString:"")
@@ -35,7 +37,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let connection = menu.addItem(withTitle:"连接",action:nil,keyEquivalent:"")
         let checkMenu = NSMenu()
         checkMenu.addItem(withTitle:"权限与连接…",action:#selector(showChecks),keyEquivalent:",").target = self
-        checkMenu.addItem(withTitle:"反转横屏指针方向",action:#selector(reverseLandscape(_:)),keyEquivalent:"").target = self
+        reverse = checkMenu.addItem(withTitle:"反转横屏指针方向",action:#selector(reverseLandscape(_:)),keyEquivalent:"")
+        reverse.target = self
         connection.submenu = checkMenu
         NSApp.mainMenu = menu
 
@@ -126,6 +129,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     @objc private func reverseLandscape(_ item:NSMenuItem) {
         picture.cancelPress()
         item.state = live.reverseLandscape() ? .on : .off
+        if let family { UserDefaults.standard.set(item.state == .on,forKey:family.landscapeKey) }
     }
     @objc private func stopControl() { live.pause(); update() }
     @objc private func changeControl() {
@@ -137,12 +141,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let diagnostics = DiagnosticSnapshot()
         let info = diagnostics.status
         let checks = diagnostics.checks
+        if let kind = (info["deviceFamily"] as? String).flatMap(DeviceFamily.init(rawValue:)), family != kind {
+            picture.cancelPress()
+            family = kind
+            layout = PreviewLayout()
+            let saved = UserDefaults.standard.bool(forKey:kind.landscapeKey)
+            if saved != (info["reverseLandscape"] as? Bool == true) {
+                reverse.state = live.reverseLandscape() ? .on : .off
+            }
+        }
         inspector.update(diagnostics)
         let active = info["enabled"] as? Bool == true
         let waiting = info["reconnecting"] as? Bool == true
         let stream = info["live"] as? Bool == true && checks.camera.level == .ready
         let size = info["size"] as? [Int] ?? [0,0]
-        state.stringValue = active ? "已允许本机控制" : waiting ? "蓝牙重连中" : stream ? "仅预览" : "等待 iPhone"
+        state.stringValue = active ? "已允许本机控制" : waiting ? "蓝牙重连中" : stream ? "仅预览" : "等待 iPhone 或 iPad"
         state.textColor = active ? .systemGreen : waiting ? .systemOrange : .labelColor
         toggle.title = active ? "暂停并接管" : waiting ? "取消重连" : "允许控制"
         toggle.isEnabled = active || waiting || checks.blocker == nil
@@ -156,7 +169,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         preview.isHidden = !stream
         if !stream {
             if emptyTitle.stringValue != usbCheck.label {
-                emptyIcon.image = NSImage(systemSymbolName:usbCheck.id == "camera" ? "camera" : "iphone",
+                emptyIcon.image = NSImage(systemSymbolName:usbCheck.id == "camera" ? "camera" : (family == .pad ? "ipad" : "iphone"),
                                           accessibilityDescription:nil)
                 emptyTitle.stringValue = usbCheck.label
             }

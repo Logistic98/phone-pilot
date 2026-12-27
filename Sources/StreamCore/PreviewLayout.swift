@@ -1,12 +1,21 @@
 import CoreGraphics
 
-/// USB video follows the app orientation. Absolute HID reports use the phone's native axes.
-public enum PointerAxes {
-    case portrait, landscape, oppositeLandscape
+/// On iPad the pointer follows the display. A landscape iPhone still uses
+/// its native portrait HID axes. Keep absolute and relative reports in sync.
+public enum PointerAxes: String {
+    case portrait = "display"
+    case inverted, landscape, oppositeLandscape
+
+    public static func resolve(family: DeviceFamily?, landscape: Bool, reversed: Bool) -> Self {
+        guard landscape else { return .portrait }
+        if family == .pad { return reversed ? .inverted : .portrait }
+        return reversed ? .oppositeLandscape : .landscape
+    }
 
     public func devicePoint(_ x: Double, _ y: Double) -> (Double,Double) {
         switch self {
         case .portrait: return (x,y)
+        case .inverted: return (1-x,1-y)
         case .landscape: return (1-y,x)
         case .oppositeLandscape: return (y,1-x)
         }
@@ -57,7 +66,8 @@ public struct PreviewLayout {
         if let aspect, abs(ratio / aspect - 1) < 0.003, !needsRoom { return nil }
         aspect = ratio
         let chrome = CGSize(width: current.width - preview.width, height: current.height - preview.height)
-        let preferred = ratio > 1 ? landscapeWidth ?? min(920, visible.width * 0.68) : portraitWidth ?? 348
+        let defaultPortrait = max(348, min(620, ratio * (visible.height - chrome.height) * 0.9))
+        let preferred = ratio > 1 ? landscapeWidth ?? min(920, visible.width * 0.68) : portraitWidth ?? defaultPortrait
         let minimumVideo = max(minimum.width - chrome.width, (minimum.height - chrome.height) * ratio)
         let width = max(1, min(max(preferred, minimumVideo), availableWidth - chrome.width,
                                (visible.height - chrome.height) * ratio))

@@ -66,10 +66,18 @@ struct Controller {
     }
 
     func position(_ x: Double, _ y: Double) throws {
-        // The first report after reconnect may only wake the pointer. Reassert
-        // its neutral position once, never repeat a button-down.
-        if live.firstPosition(token:token) { try point(x,y,down:false,delay:0.05) }
-        try point(x,y,down:false,delay:0.016)
+        // A cancelled relative drag may leave iOS ignoring the previous absolute
+        // origin. Wake it near the new target, then position before any press.
+        do {
+            if live.firstPosition(token:token) {
+                let near = x < 0.5 ? x + 0.002 : x - 0.002
+                try point(near,y,down:false,delay:0.05)
+            }
+            try point(x,y,down:false,delay:0.016)
+        } catch {
+            live.invalidatePosition(token:token)
+            throw error
+        }
     }
 
     func run(_ a: Action) throws {
@@ -99,11 +107,14 @@ struct Controller {
                 mask |= bit
             }
             try stroke(.init(code:code, modifiers:mask))
+        case "hover":
+            guard hid.pointerReady == peer else { throw Failure("蓝牙指针未就绪") }
+            try position(a.number("x"),a.number("y"))
         case "scroll":
             guard hid.pointerReady == peer else { throw Failure("蓝牙指针未就绪") }
             let x = try a.number("x"), y = try a.number("y")
             let report = try a.scrollReport()
-            try point(x,y,down:false,delay:0.016)
+            try position(x,y)
             try send(.relativeMouse, report, delay:0)
         case "tap","swipe":
             guard hid.pointerReady == peer else { throw Failure("蓝牙指针未就绪，请使用键盘操作") }
@@ -159,8 +170,15 @@ func handle(_ action: Action, connected: () -> Bool = { true }) throws -> JSON {
         let (index,buffer) = try controller.latestPixels()
         let colors = try readColors(buffer, at:points.map(FlowPoint.init))
         guard live.valid(controller.token, atSize:controller.firstFrameAtSize) else { throw Failure("采样已中断") }
-        return ["frame":index, "rgb":colors.map { String(format:"%02X%02X%02X",$0.0,$0.1,$0.2) }]
+        var reply: JSON = ["frame":index, "rgb":colors.map { String(format:"%02X%02X%02X",$0.0,$0.1,$0.2) }]
+        reply["steering"] = live.steeringInfo(for:index)
+        return reply
+    case "steer":
+        return try live.steer(Steering(action))
     case "flow":
+        guard action.args["stopIfStill"] == nil, action.args["motionRegion"] == nil else {
+            throw Failure("停滞检测需要通过 phonectl 或 MCP 执行")
+        }
         let plan = try Flow(action)
         guard inputLock.try() else { throw Failure("input busy, no commands queued") }
         defer { inputLock.unlock() }
@@ -193,9 +211,13 @@ func handle(_ action: Action, connected: () -> Bool = { true }) throws -> JSON {
         guard inputLock.try() else { throw Failure("input busy, no commands queued") }
         defer { inputLock.unlock() }
         let controller = try Controller()
-        do { try controller.run(action) } catch { hid.releaseAll(controller.peer); throw error }
+        do { try controller.run(action) } catch {
+            hid.releaseAll(controller.peer)
+            if action.name == "swipe" { live.invalidatePosition(token:controller.token) }
+            throw error
+        }
         guard live.valid(controller.token) else { throw Failure("操作期间连接中断，请重新观察画面，不要重复发送") }
-        if !video.hasReader { live.requestRecognition() }
+        if action.name != "hover" && !video.hasReader { live.requestRecognition() }
         return ["sent":action.name, "after":live.status()["frames"] ?? 0]
     }
 }
@@ -220,7 +242,7 @@ final class Server {
                 var uid: uid_t = 0, gid: gid_t = 0
                 guard getpeereid(c,&uid,&gid) == 0, uid == geteuid(), self.workers.wait(timeout:.now()) == .success
                 else { close(c); continue }
-                DispatchQueue.global().async {
+                DispatchQueue.global(qos:.userInitiated).async {
                     defer { close(c); self.workers.signal() }
                     IPC.prepare(c)
                     do {
@@ -232,15 +254,17 @@ final class Server {
                                             local:a.args["local"] as? Bool == true)
                             return
                         }
-                        let result = try handle(a) {
-                            var byte: UInt8 = 0
-                            let n = recv(c,&byte,1,MSG_PEEK | MSG_DONTWAIT)
-                            return n < 0 && (errno == EAGAIN || errno == EINTR)
-                        }
+                        let result = try handle(a) { Self.isConnected(c) }
                         try IPC.write(c,jsonData(result))
                     } catch { try? IPC.write(c,jsonData(["error":String(describing:error)])) }
                 }
             }
         }
+    }
+
+    static func isConnected(_ fd: Int32) -> Bool {
+        var byte: UInt8 = 0
+        let n = recv(fd,&byte,1,MSG_PEEK | MSG_DONTWAIT)
+        return n < 0 && (errno == EAGAIN || errno == EINTR)
     }
 }

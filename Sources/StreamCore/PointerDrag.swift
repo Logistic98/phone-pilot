@@ -22,6 +22,7 @@ public struct PointerDrag {
         let u = dx * scaleX, v = dy * scaleY
         switch axes {
         case .portrait: remainderX += u; remainderY += v
+        case .inverted: remainderX -= u; remainderY -= v
         case .landscape: remainderX -= v; remainderY += u
         case .oppositeLandscape: remainderX += v; remainderY -= u
         }

@@ -21,8 +21,10 @@ public enum CheckedTap {
         let check = try ObservationRequest(Action(observation))
 
         let status = try exchange(["op":"status"])
+        let tablet = status["deviceFamily"] as? String == DeviceFamily.pad.rawValue
         guard status["enabled"] as? Bool == true, status["pointerReady"] as? Bool == true,
-              status["assistiveTouchEnabled"] as? Bool != false, let frame = status["frames"] as? Int,
+              status["multipleDevices"] as? Bool != true,
+              tablet || status["assistiveTouchEnabled"] as? Bool != false, let frame = status["frames"] as? Int,
               let size = status["size"] as? [Int], let recoveries = status["reconnectCount"] as? Int else {
             throw Failure("控制会话未就绪，未发送点击")
         }

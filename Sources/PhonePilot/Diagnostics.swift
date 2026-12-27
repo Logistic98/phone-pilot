@@ -30,12 +30,18 @@ struct DiagnosticSnapshot {
 
     init() {
         var info = live.status(vision:true)
+        let usb = USBMonitor.shared.snapshot
+        info["multipleDevices"] = usb.multiple
+        info["usbVideoInterrupted"] = usb.lastVideoAt != nil && info["live"] as? Bool == false
+        info["deviceFamily"] = usb.family?.rawValue
+        if let family = usb.family, info["live"] as? Bool == true {
+            info["usb"] = family.rawValue + " · USB"
+        }
         let page = TouchPage.inspect(info)
         info.removeValue(forKey:"elements")
         let camera = Permissions.camera
         let bluetooth = Permissions.bluetooth
         let radio = hid.radioState
-        let usb = USBMonitor.shared.snapshot
         let plugged = info["live"] as? Bool == true ? true : usb.devices.map { !$0.isEmpty }
         let direct = usb.current(at:now)
         if direct == nil && plugged == true { live.requestRecognition() }

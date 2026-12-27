@@ -14,6 +14,10 @@ final class USBMonitor {
 
     var snapshot: USBReading { lock.withLock { reading } }
 
+    func recordVideo(for id: UInt64, at stamp: TimeInterval) {
+        lock.withLock { reading.recordVideo(for:id, at:stamp) }
+    }
+
     func start() {
         let source = DispatchSource.makeTimerSource(queue:queue)
         source.setEventHandler { [weak self] in self?.refresh() }
@@ -33,34 +37,37 @@ final class USBMonitor {
     private func refresh() {
         let ids = Self.attachments()
         let request = lock.withLock { () -> UInt64? in
-            reading.attach(ids)
+            reading.update(ids)
             return reading.due(at:now,inspecting:inspecting)
         }
         guard let id = request else { return }
         let enabled = Self.query()
         let current = Self.attachments()
         lock.withLock {
-            reading.attach(current)
+            reading.update(current)
             reading.record(enabled,for:id,now:now)
         }
     }
 
-    private static func attachments() -> [UInt64]? {
+    private static func attachments() -> [UInt64:DeviceFamily]? {
         var iterator: io_iterator_t = 0
         guard IOServiceGetMatchingServices(kIOMainPortDefault,IOServiceMatching("IOUSBHostDevice"),&iterator) == KERN_SUCCESS
         else { return nil }
         defer { IOObjectRelease(iterator) }
-        var ids = [UInt64]()
+        var ids: [UInt64:DeviceFamily] = [:]
         while true {
             let device = IOIteratorNext(iterator)
-            guard device != 0 else { return ids.sorted() }
+            guard device != 0 else { return ids }
             defer { IOObjectRelease(device) }
             let product = IORegistryEntryCreateCFProperty(device,"USB Product Name" as CFString,
                                                          kCFAllocatorDefault,0)?.takeRetainedValue() as? String
-            guard product == "iPhone" else { continue }
+            guard let family = DeviceFamily(product:product),
+                  let vendor = IORegistryEntryCreateCFProperty(device,"idVendor" as CFString,
+                                            kCFAllocatorDefault,0)?.takeRetainedValue() as? NSNumber,
+                  vendor.intValue == 0x05ac else { continue }
             var id: UInt64 = 0
             guard IORegistryEntryGetRegistryEntryID(device,&id) == KERN_SUCCESS else { return nil }
-            ids.append(id)
+            ids[id] = family
         }
     }
 

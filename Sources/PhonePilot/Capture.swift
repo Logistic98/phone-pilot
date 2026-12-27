@@ -14,9 +14,9 @@ final class Capture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
     private var lastAnalysis = 0.0
     var display: ((AVCaptureSession?) -> Void)?
     private var timer: DispatchSourceTimer?
-    private var missingSince: Double?
-    private var nextRetry = 0.0
+    private var discovery = VideoDiscovery()
     private var sessionStarted = 0.0
+    private var sessionAttachment: UInt64?
 
     // Opt into muxed device discovery before AVFoundation initializes its device cache.
     static func allowUSB(_ enabled: Bool = true) -> OSStatus {
@@ -47,13 +47,28 @@ final class Capture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
     }
 
     private func refresh() {
+        let lastFrame = live.lastFrameTime
+        if let id = sessionAttachment, lastFrame > sessionStarted {
+            USBMonitor.shared.recordVideo(for:id, at:lastFrame)
+        }
+        let usb = USBMonitor.shared.snapshot
+        let trusted = usb.current(at:now) != nil
+        let active = session?.isRunning == true && now - max(sessionStarted,lastFrame) < 8
+        let missing = usb.missingVideo(active:active, at:now)
+        let restored: OSStatus?
+        switch discovery.poll(missing:missing, now:now) {
+        case .suspend:
+            _ = Self.allowUSB(false)
+            control.asyncAfter(deadline:.now() + 0.5) { self.refresh() }
+            return
+        case .wait: return
+        case .resume: restored = Self.allowUSB()
+        case .scan: restored = nil
+        }
         let candidates = AVCaptureDevice.DiscoverySession(deviceTypes: [.external], mediaType: nil,
                     position: .unspecified).devices
-        let devices = candidates.filter { $0.isConnected && $0.hasMediaType(.muxed) && $0.modelID.contains("iOS") }
-        if devices.count == 1, devices[0].uniqueID == device, session?.isRunning == true {
-            // A running session can lose its video output independently of pairing.
-            if now - max(sessionStarted,live.lastFrameTime) < 8 { return }
-        }
+        let devices = candidates.filter { $0.isConnected && $0.hasMediaType(.muxed) && DeviceFamily.isScreen(model:$0.modelID) }
+        if active, !usb.multiple, devices.count == 1, devices[0].uniqueID == device { return }
         if session != nil {
             live.reset("连接已断开")
             output?.setSampleBufferDelegate(nil, queue: nil)
@@ -64,26 +79,16 @@ final class Capture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
             DispatchQueue.main.async { self.display?(nil) }
             session?.stopRunning()
             session = nil
+            sessionAttachment = nil
             device = nil
         }
+        guard !usb.multiple, devices.count <= 1 else { live.reset("请只连接一台设备"); return }
         if devices.isEmpty {
-            let trusted = USBMonitor.shared.snapshot.current(at:now) != nil
-            if !trusted { missingSince = nil }
-            if trusted && missingSince == nil { missingSince = now }
-            // Re-arm only this process's screen-capture discovery. Never reset pairing.
-            if let since = missingSince, now - since >= 5, now >= nextRetry {
-                nextRetry = now + 15
-                _ = Self.allowUSB(false)
-                control.asyncAfter(deadline:.now() + 0.5) { self.refresh() }
-            }
-            let rc = Self.allowUSB()
+            let rc = restored ?? Self.allowUSB()
             if rc != 0 { live.reset("USB 服务不可用 (\(rc))"); return }
             live.reset(trusted ? "已信任，正在恢复视频" : "等待 USB 视频源")
             return
         }
-        missingSince = nil
-        nextRetry = 0
-        guard devices.count == 1 else { live.reset("请只连接一台 iPhone"); return }
         do {
             let s = AVCaptureSession()
             let input = try AVCaptureDeviceInput(device: devices[0])
@@ -98,8 +103,9 @@ final class Capture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
             out.setSampleBufferDelegate(self, queue: frames)
             device = devices[0].uniqueID
             session = s
+            sessionAttachment = usb.devices?.first
             sessionStarted = now
-            live.reset("iPhone · USB", active: true)
+            live.reset("USB 屏幕视频", active: true)
             s.startRunning()
             DispatchQueue.main.async { self.display?(s) }
         } catch { live.reset("USB 连接失败 \(error.localizedDescription)") }

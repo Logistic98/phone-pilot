@@ -47,12 +47,12 @@ do {
     let before: JSON = ["ocrFrame":6,"ocrAgeMs":50,"size":[300,600],"reconnectCount":0,"elements":[label]]
     let after: JSON = ["ocrFrame":9,"elements":[["text":"Now READY"]],"reconnectCount":0]
     var calls = [JSON]()
-    func run(_ input: JSON, initial: JSON = [:], end: JSON? = nil) throws -> JSON {
+    func run(_ input: JSON, initial: JSON = [:], end: JSON? = nil, status: JSON = [:]) throws -> JSON {
         calls = []
         return try CheckedTap.run(input) { body in
             calls.append(body)
             switch body["op"] as? String {
-            case "status": return state
+            case "status": return state.merging(status) { $1 }
             case "tap": return ["sent":"tap","after":8]
             case "observe" where body["after"] as? Int == 5: return before.merging(initial) { $1 }
             case "observe":
@@ -67,6 +67,12 @@ do {
     let result = try run(guarded)
     expect(result["verified"] as? Bool == true && result["elements"] == nil,"only report verification")
     expect(calls.count == 4 && calls[2]["duration"] as? Double == 0.12 && calls[3]["after"] as? Int == 8,"observe after tap")
+    let pad: JSON = ["deviceFamily":"iPad","assistiveTouchEnabled":false]
+    expect(try run(guarded,status:pad)["verified"] as? Bool == true,"native tablet pointer with text verification")
+    for invalid: JSON in [["deviceFamily":"iPhone"],["deviceFamily":"unknown"],["pointerReady":false],["multipleDevices":true]] {
+        rejects("guarded pointer not ready") { _ = try run(guarded,status:pad.merging(invalid) { $1 }) }
+        expect(calls.count == 1,"no input on failed device check")
+    }
     _ = try run(plain.merging(["requireText":"open","duration":0.09]) { $1 })
     expect(calls.count == 3 && calls[2]["duration"] as? Double == 0.09,"preserve explicit duration")
     let invalid: [JSON] = [["x":true],["timeout":12],["duration":0],["requireText":" "],["waitForText":""]]
@@ -98,6 +104,21 @@ do {
     let move = xy.merging(["path":[path,path],"when":[color],"stopWhen":[color]]) { $1 }
     func plan(_ steps: [JSON]) throws -> Flow { try Flow(Action(["op":"flow","steps":steps])) }
     expect(try plan([xy,move]).steps[1].duration == 3.2,"moves share one press")
+    let disappearing = xy.merging(["path":[path],"stopWhenGone":[color]]) { $1 }
+    let verified = xy.merging(["verify":[color]]) { $1 }
+    expect(try plan([verified]).steps[0].verifyTimeout == 1,"bounded tap verification")
+    rejects("no verification on drag") { _ = try plan([move.merging(["verify":[color]]) { $1 }]) }
+    rejects("verification only for last tap") { _ = try plan([verified,move]) }
+    rejects("no orphan verify timeout") { _ = try plan([xy.merging(["verifyTimeout":1]) { $1 }]) }
+    rejects("no unbounded verification") { _ = try plan([verified.merging(["verifyTimeout":7]) { $1 }]) }
+    rejects("include verification in overall budget") {
+        _ = try plan([verified.merging(["timeout":6,"when":[color],"verifyTimeout":6]) { $1 }])
+    }
+    expect(try plan([disappearing]).steps[0].stopWhenGone.count == 1,"watch for disappearing marker")
+    rejects("no click on disappearance") { _ = try plan([xy.merging(["stopWhenGone":[color]]) { $1 }]) }
+    rejects("exclusive stop conditions") { _ = try plan([move.merging(["stopWhenGone":[color]]) { $1 }]) }
+    rejects("observe before continuing after disappearance") { _ = try plan([disappearing,move]) }
+    rejects("no empty marker") { _ = try plan([disappearing.merging(["stopWhenGone":[]]) { $1 }]) }
     rejects("no blind continuation") { _ = try plan([xy,xy]) }
     rejects("invalid color") { _ = try ColorTarget(color.merging(["rgb":"FFFFFF00"]) { $1 }) }
     rejects("invalid geometry") { _ = try FlowPoint(xy.merging(["y":false]) { $1 }) }
@@ -106,6 +127,72 @@ do {
     rejects("deadline") { _ = try plan([move.merging(["path":Array(repeating:path,count:8)]) { $1 }]) }
     rejects("step limit") { _ = try plan(Array(repeating:xy,count:9)) }
     rejects("no empty batch") { _ = try plan([]) }
+    let active = xy.merging(["path":[path],"steerable":true]) { $1 }
+    let guarded = try Action(["op":"flow","steps":[active],"stopIfStill":0.5])
+    func sample(_ frame: Int, _ shade: Int) -> JSON {
+        ["frame":frame,"rgb":Array(repeating:String(format:"%06X",shade),count:16)]
+    }
+    var watch = try MotionWatch(guarded)
+    let box: JSON = ["x":0.25,"y":0.5,"width":0.5,"height":0.25]
+    func area(_ spec: JSON) throws -> MotionWatch {
+        try MotionWatch(Action(guarded.args.merging(["motionRegion":spec]) { $1 }))
+    }
+    let grid = try area(box).points
+    expect(grid.count == 16 && grid.first?["x"] as? Double == 0.3125 &&
+           grid.last?["y"] as? Double == 0.71875,"motion region cell centers")
+    var small = try area(box.merging(["width":0.2]) { $1 })
+    for n in 0..<20 {
+        let value = n.isMultiple(of:2) ? 0x808080 : 0x898989
+        expect(try !small.stalled(sample(n,value),at:Double(n)/10),"subtle localized movement")
+    }
+    for n in 20...25 {
+        _ = try small.stalled(sample(n,0x878989),at:Double(n)/10)
+    }
+    expect(try small.stalled(sample(26,0x888988),at:2.6),"local color jitter cannot sustain a hold")
+    for bad: JSON in [["height":1],["x":false],["width":0],["y": -1],["extra":1]] {
+        rejects("invalid motion region") { _ = try area(box.merging(bad) { $1 }) }
+    }
+    for n in 0..<15 {
+        expect(try !watch.stalled(sample(n,n*5),at:Double(n)*0.1),"slow change is not a stall")
+    }
+    expect(try !watch.stalled(sample(14,70),at:2.0),"old frame cannot confirm a stall")
+    expect(try !watch.stalled(sample(19,70),at:2.1),"reset after sample gap")
+    for n in 20...25 {
+        expect(try !watch.stalled(sample(n,70),at:Double(n)*0.1+0.2),"allow delayed movement after a gap")
+    }
+    for n in 26...30 {
+        expect(try !watch.stalled(sample(n,130),at:Double(n)*0.1+0.2),"movement restarts the still window")
+    }
+    expect(try watch.stalled(sample(31,130),at:3.31),"stable scene after movement")
+    var idle = try MotionWatch(guarded)
+    for n in 0...14 {
+        expect(try !idle.stalled(sample(n,80),at:Double(n)*0.1),"do not cancel slow starts")
+    }
+    expect(try idle.stalled(sample(15,80),at:1.5),"unresponsive scene still has a bound")
+    var dim = try MotionWatch(guarded)
+    for n in 0...23 {
+        let rgb = n.isMultiple(of:2) ? 0x101820 : 0x1B2027
+        expect(try !dim.stalled(sample(n,rgb),at:Double(n)*0.1),"detect low contrast movement")
+    }
+    expect(dim.samples == 24 && dim.firstChangeMs == 100,"time first sampled change")
+    for n in 24...28 {
+        _ = try dim.stalled(sample(n,0x19212A),at:Double(n)*0.1)
+    }
+    expect(try dim.stalled(sample(29,0x1A2228),at:2.9),"ignore low level noise in dark scenes")
+    rejects("out of order") { _ = try watch.stalled(sample(22,70),at:2.8) }
+    rejects("invalid monitor") { _ = try MotionWatch(Action(["op":"flow","steps":[xy],"stopIfStill":1])) }
+    rejects("no observation") { _ = try watch.stalled([:],at:3) }
+    expect(try plan([active]).steps[0].steerable,"opt in to live steering")
+    rejects("no steering taps") { _ = try plan([xy.merging(["steerable":true]) { $1 }]) }
+    rejects("no steering before another step") { _ = try plan([active,move]) }
+    rejects("do not override scripted turns") { _ = try plan([move.merging(["steerable":true]) { $1 }]) }
+    rejects("steering is boolean") { _ = try plan([active.merging(["steerable":1]) { $1 }]) }
+    let id = UUID().uuidString
+    let correction: JSON = ["op":"steer","gesture":id,"frame":1,"x":0.7,"y":0.5]
+    expect(try Steering(Action(correction)).duration == 0.08,"default steering interval")
+    for invalid: JSON in [["frame":true],["frame":1.5],["gesture":""],["duration":0],["x":2],["release":true]] {
+        rejects("invalid steering request") { _ = try Steering(Action(correction.merging(invalid) { $1 })) }
+    }
 }
 
 var fds: [Int32] = [-1,-1]
@@ -134,8 +221,57 @@ expect(checks(camera:.restricted).camera.level == .blocked,"restricted access")
 expect(checks(blue:.denied).blocker?.id == "bluetooth","Bluetooth permission")
 expect(checks(radio:"off").radio.label == "蓝牙已关闭","Bluetooth power")
 expect(checks(radio:"failed").blocker?.id == "bluetooth","failed HID service")
-expect(checks([:],cable:false).usb.label == "未检测到手机","missing USB cable")
+expect(checks([:],cable:false).usb.label == "未检测到设备","missing USB cable")
+do {
+    var discovery = VideoDiscovery()
+    expect(discovery.poll(missing:nil, now:0) == .scan,"no reset without single trusted attachment")
+    expect(discovery.poll(missing:1, now:1) == .scan,"allow initial discovery")
+    expect(discovery.poll(missing:1, now:5.99) == .scan,"wait for video before retry")
+    expect(discovery.poll(missing:1, now:6) == .suspend,"begin re-discovery")
+    expect(discovery.poll(missing:1, now:6.1) == .wait,"ignore immediate disconnect callback")
+    expect(discovery.poll(missing:1, now:6.5) == .resume,"resume after quiet interval")
+    expect(discovery.poll(missing:1, now:20.99) == .scan,"throttle persistent failure")
+    expect(discovery.poll(missing:1, now:21) == .suspend,"retry if still missing")
+    expect(discovery.poll(missing:nil, now:21.3) == .wait,"unplug during suspension")
+    expect(discovery.poll(missing:nil, now:21.5) == .resume,"restore discovery after unplug")
+    expect(discovery.poll(missing:2, now:22) == .scan,"new attachment gets its own timer")
+    expect(discovery.poll(missing:2, now:27) == .suspend,"replacement does not inherit backoff")
+    expect(discovery.poll(missing:2, now:27.6) == .resume,"late callback")
+    expect(discovery.poll(missing:nil, now:30) == .scan,"healthy video clears retry")
+    expect(discovery.poll(missing:nil, now:90) == .scan,"leave healthy video untouched")
+}
+expect(DeviceFamily(product:"iPad") == .pad && DeviceFamily(product:"iPhone") == .phone,"supported USB products")
+expect(DeviceFamily(product:"USB Camera") == nil && !DeviceFamily.isScreen(model:"USB Camera"),"ignore cameras")
+expect(DeviceFamily.isScreen(model:"iOS Device") && DeviceFamily.isScreen(model:"iPadOS Device"),"muxed screen models")
+expect(DeviceFamily.phone.landscapeKey != DeviceFamily.pad.landscapeKey,"independent orientation")
+expect(checks(readyInfo.merging(["multipleDevices":true]) { $1 }).blocker?.id == "usb","mixed USB blocks input")
 expect(checks([:]).usb.label == "已接线，等待画面","connected but no video")
+do {
+    var connection = USBReading()
+    var discovery = VideoDiscovery()
+    connection.update([1:.phone])
+    expect(connection.missingVideo(active:false, at:1) == nil,"no hint before first video")
+    connection.recordVideo(for:1, at:2)
+    connection.record(nil,for:1,now:3)
+    expect(connection.missingVideo(active:true, at:4) == nil,"healthy capture needs no discovery reset")
+    func checkDiscovery(_ stamp: Double) -> VideoDiscovery.Step {
+        discovery.poll(missing:connection.missingVideo(active:false,at:stamp),now:stamp)
+    }
+    expect(checkDiscovery(5) == .scan && checkDiscovery(10) == .suspend,"retry after simultaneous video and settings loss")
+    expect(checkDiscovery(10.5) == .resume && checkDiscovery(25) == .suspend,"second discovery retry")
+    expect(checkDiscovery(25.5) == .resume && checkDiscovery(40) == .scan,"bounded discovery after losing settings")
+    expect(connection.current(at:40) == nil && connection.missingVideo(active:false,at:40) == nil,"video history grants no trust")
+    let lost: JSON = ["usbVideoInterrupted":true,"live":false,"frameAgeMs":-1]
+    expect(checks(lost).usb.label == "画面已中断" && checks(lost).blocker?.id == "usb","distinguish interrupted video")
+    expect(checks(lost,cable:false).usb.label == "未检测到设备","unplug overrides history")
+    connection.recordVideo(for:1, at:42)
+    connection.update([2:.pad])
+    connection.recordVideo(for:1, at:43)
+    expect(connection.lastVideoAt == nil && connection.missingVideo(active:false,at:44) == nil,"new device rejects late frame")
+    connection.recordVideo(for:2, at:45)
+    connection.update([1:.phone,2:.pad])
+    expect(connection.lastVideoAt == nil && connection.missingVideo(active:false,at:46) == nil,"ambiguous attachment clears video")
+}
 for flag in [true,false] {
     let trusted = ConnectionChecks(cameraAccess:.allowed,bluetoothAccess:.allowed,radioState:"on",
                                    cable:true,info:["live":false],usbTouch:flag)
@@ -158,6 +294,12 @@ func screen(_ items: [JSON],age:Int = 120,enabled:Bool = true) -> TouchPage {
     return TouchPage.inspect(info)
 }
 let off = screen([title,row,neighbor,box("关",0.88,0.18)])
+let split: JSON = ["live":true,"enabled":true,"deviceFamily":"iPad","ocrAgeMs":75,"size":[2732,2048],
+                   "elements":[box("触控",0.68,0.06),box("辅助触控",0.42,0.17),box("触控调节",0.42,0.28),
+                               box("开",0.91,0.17),box("关",0.26,0.17)]]
+expect(TouchPage.inspect(split) == .row(0.42,0.17,true),"tablet split settings ignores sidebar")
+expect(TouchPage.inspect(split.merging(["deviceFamily":"iPhone"]) { $1 }) == .unknown,"no landscape phone false positive")
+expect(checks(split,page:off).touch.level == .manual,"tablet native mouse is independent of AssistiveTouch")
 expect(off == .row(0.16,0.18,false),"off on correct row")
 expect(checks(page:off).touch.level == .blocked && checks(page:off).blocker == nil,"touch optional if off")
 expect(screen([title,row,neighbor,box("开 〉",0.88,0.184)]) == .row(0.16,0.18,true),"on label")
@@ -175,6 +317,12 @@ expect(AssistiveTouchState.decode(NSNumber(value:false)) == nil, "unsupported Bo
 expect(AssistiveTouchState.decode(NSNumber(value:3)) == nil, "unknown state")
 expect(AssistiveTouchState.decode("1" as NSString) == nil, "wrong type")
 var usbReading = USBReading()
+usbReading.update([1:.phone])
+usbReading.record(true,for:1,now:1)
+usbReading.update([1:.phone,2:.pad])
+expect(usbReading.multiple && usbReading.family == nil && usbReading.current(at:2) == nil,"mixed devices invalidate cache")
+usbReading.update([2:.pad])
+expect(!usbReading.multiple && usbReading.family == .pad && usbReading.current(at:2) == nil,"switch to tablet")
 usbReading.attach([45])
 expect(usbReading.due(at:1,inspecting:false) == 45,"initial query")
 usbReading.record(true,for:45,now:1)
@@ -225,9 +373,13 @@ do {
            "landscape track round trip")
     let square = CGRect(x:0, y:0, width:500, height:500)
     let center = CGPoint(x:250, y:250)
-    for video in [portrait,landscape] {
+    let tablet = CGSize(width:1200,height:1600)
+    let wideTablet = CGSize(width:1600,height:1200)
+    let tabletPro = CGSize(width:2420,height:1668)
+    for video in [portrait,landscape,tablet,wideTablet,tabletPro] {
         let image = PreviewLayout.videoRect(in:square,video:video)
-        expect(PreviewLayout.phonePoint(center,in:square,video:video) == CGPoint(x:0.5,y:0.5), "center tap")
+        let middle = PreviewLayout.phonePoint(center,in:square,video:video)!
+        expect(abs(middle.x-0.5) < 1e-10 && abs(middle.y-0.5) < 1e-10, "center tap")
         let p = CGPoint(x:image.minX + image.width/4, y:image.maxY - image.height/4)
         let tap = PreviewLayout.phonePoint(p,in:square,video:video)!
         expect(abs(tap.x - 0.25) < 0.0001 && abs(tap.y - 0.25) < 0.0001, "top-left phone coordinates")
@@ -247,6 +399,15 @@ do {
     expect(fit(.zero,initial) == nil, "no resize while USB is waiting")
     let wide = fit(landscape,initial)!
     expect(visible.contains(wide) && matches(landscape,wide), "start directly in landscape")
+    var tabletLayout = PreviewLayout()
+    var previous = initial
+    for video in [tablet,wideTablet,tabletPro,portrait,tablet] {
+        let rect = tabletLayout.fit(video:video,current:previous,
+                                    preview:CGSize(width:previous.width-32,height:previous.height-149),
+                                    minimum:minimum,visible:visible)!
+        expect(visible.contains(rect) && matches(video,rect),"tablet window preserves aspect after device change")
+        previous = rect
+    }
     let neighbors = PreviewLayout.arrange(main:wide,panel:panel,visible:visible)
     expect(!neighbors.main.intersects(neighbors.panel) && visible.contains(neighbors.panel), "no inspector overlap")
     expect(fit(landscape,wide) == nil, "steady video leaves window alone")
@@ -339,6 +500,21 @@ for invalid: Any in [0,true,1.2,-13,13,"-1"] {
 }
 
 do {
+    let tablet = PointerAxes.resolve(family:.pad,landscape:true,reversed:false)
+    let inverted = PointerAxes.resolve(family:.pad,landscape:true,reversed:true)
+    expect(tablet.devicePoint(0.25,0.625) == (0.25,0.625),"iPad follows displayed coordinates")
+    expect(inverted.devicePoint(0.25,0.625) == (0.75,0.375),"inverted iPad rotates both axes")
+    for family: DeviceFamily? in [.phone,.pad,nil] {
+        expect(PointerAxes.resolve(family:family,landscape:false,reversed:true) == .portrait,"ignore override when upright")
+        if family != .pad {
+            expect(PointerAxes.resolve(family:family,landscape:true,reversed:false) == .landscape,"retain phone rotation")
+            expect(PointerAxes.resolve(family:family,landscape:true,reversed:true) == .oppositeLandscape,"retain reverse rotation")
+        }
+    }
+    var padDrag = PointerDrag(width:1600,height:1200,axes:tablet)
+    var invertedDrag = PointerDrag(width:1600,height:1200,axes:inverted)
+    expect(padDrag.move(dx:0.05,dy:-0.1) == [[1,42,193,0]],"tablet up and right")
+    expect(invertedDrag.move(dx:0.05,dy:-0.1) == [[1,214,63,0]],"inverted tablet up and right")
     var drag = PointerDrag(width:1200,height:2400,axes:.portrait)
     var landscapeDrag = PointerDrag(width:2400,height:1200,axes:.landscape)
     var reversedDrag = PointerDrag(width:2400,height:1200,axes:.oppositeLandscape)
@@ -381,7 +557,7 @@ let replies = try result.split(separator:10).map { try parse(Data($0)) }
 expect(replies.count == 6 && child.terminationStatus == 0, "notification is silent")
 expect((replies[0]["result"] as? JSON)?["protocolVersion"] as? String == "2025-06-18", "MCP handshake")
 let defs = (replies[1]["result"] as? JSON)?["tools"] as? [JSON] ?? []
-expect(Set(defs.compactMap{$0["name"] as? String}) == Set(["status","observe","flow","sample","tap","swipe","scroll","type","key","home","pause"].map{"iphone_"+$0}),"MCP surface")
+expect(Set(defs.compactMap{$0["name"] as? String}) == Set(["status","observe","flow","steer","hover","sample","tap","swipe","scroll","type","key","home","pause"].map{"iphone_"+$0}),"MCP surface")
 let tapSchema = defs.first { $0["name"] as? String == "iphone_tap" }?["inputSchema"] as? JSON
 let tapProps = tapSchema?["properties"] as? JSON
 expect(["requireText","waitForText","timeout"].allSatisfy { tapProps?[$0] != nil },"guarded tap schema")

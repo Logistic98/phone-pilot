@@ -60,20 +60,20 @@ final class ConnectionBar: NSView {
             shortHint = "打开「权限与连接」查看设置方法"
         } else if checks.touch.level == .blocked {
             fullHint = checks.touch.help
-            shortHint = "点击需要开启 iPhone 辅助触控"
+            shortHint = "点击需要开启辅助触控"
             hint.textColor = .systemOrange
         } else if !pointer {
-            fullHint = "蓝牙指针未就绪，请在 iPhone 的「设置 → 蓝牙」中重新连接"
+            fullHint = "蓝牙指针未就绪，请在 iPhone 或 iPad 的「设置 → 蓝牙」中重新连接"
             shortHint = "请重新连接蓝牙指针"
         } else if !active {
-            fullHint = "确认 USB 和蓝牙连接同一台 iPhone 后，点「允许控制」"
+            fullHint = "确认 USB 和蓝牙连接同一台 iPhone 或 iPad 后，点「允许控制」"
             shortHint = "核对设备后点「允许控制」"
         } else if let notice, now < notice.until {
             fullHint = notice.message
             shortHint = fullHint
             hint.textColor = .systemOrange
         } else {
-            fullHint = "点击或拖动可操作 iPhone，按 Esc 暂停"
+            fullHint = "点击或拖动可操作 iPhone 或 iPad，按 Esc 暂停"
             shortHint = "点击或拖动，按 Esc 暂停"
         }
         hint.toolTip = fullHint

@@ -5,7 +5,8 @@ command -v ffprobe >/dev/null || { echo "Optional check requires ffprobe" >&2; e
 swift build -c release --target StreamCore
 bin="$(swift build -c release --show-bin-path)"
 swiftc -O -I "$bin" -I "$bin/Modules" "$bin"/StreamCore.build/*.swift.o \
-  Sources/PhonePilot/{Control,Realtime,HIDReportMap,Keymap,Live,Video,VideoScale}.swift Tests/Video/main.swift -o "$bin/VideoCheck"
+  Sources/PhonePilot/{Control,Realtime,HIDReportMap,Keymap,Live,Video,VideoScale}.swift \
+  Sources/phonectl/Client.swift Tests/Video/main.swift -o "$bin/VideoCheck"
 decoded="$("$bin/VideoCheck" | ffprobe -v error -f h264 -show_frames \
   -show_entries frame=width,height -of csv=p=0 - | awk -F, '/^[0-9]+,[0-9]+/ { print $1 "x" $2 }' | uniq -c)"
 echo "$decoded"
@@ -29,4 +30,6 @@ paced="$("$bin/VideoCheck" --paced | ffprobe -v error -f h264 -show_frames \
 echo "Single-frame relay recovered after blocked output"
 
 "$bin/VideoCheck" --local
+"$bin/VideoCheck" --local --tablet
+echo "Tablet BGRA rotation 480x640 -> 640x480 -> 480x640 verified"
 echo "Local BGRA, pool reuse, motion and idle refresh verified"

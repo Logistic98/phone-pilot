@@ -12,25 +12,67 @@ public enum AssistiveTouchState {
     }
 }
 
+public enum DeviceFamily: String {
+    case phone = "iPhone", pad = "iPad"
+
+    // Match the hardware product, never the owner's device name or the
+    // aspect ratio of a video (both can change independently).
+    public init?(product: String?) {
+        guard let product else { return nil }
+        if product == "iPhone" || product.hasPrefix("iPhone ") { self = .phone }
+        else if product == "iPad" || product.hasPrefix("iPad ") { self = .pad }
+        else { return nil }
+    }
+
+    public static func isScreen(model: String) -> Bool {
+        model.contains("iOS") || model.contains("iPadOS") || DeviceFamily(product:model) != nil
+    }
+
+    public var landscapeKey: String { self == .pad ? "reverseLandscape.iPad" : "reverseLandscape" }
+}
+
 /// Cache only for the lifetime of one USB attachment, never by user identity.
 public struct USBReading {
     public private(set) var devices: [UInt64]?
+    public private(set) var family: DeviceFamily?
+    public var multiple: Bool { (devices?.count ?? 0) > 1 }
     private var value: Bool?
     private var checkedAt: TimeInterval?
+    public private(set) var lastVideoAt: TimeInterval?
     public init() {}
 
-    public mutating func attach(_ ids: [UInt64]?) {
-        if devices != ids {
+    public mutating func attach(_ ids: [UInt64]?, family kind: DeviceFamily? = nil) {
+        let single = ids?.count == 1 ? kind : nil
+        if devices != ids || family != single {
             value = nil
             checkedAt = nil
+            lastVideoAt = nil
             devices = ids
+            family = single
         }
+    }
+
+    public mutating func update(_ products: [UInt64:DeviceFamily]?) {
+        attach(products?.keys.sorted(),family:products?.values.first)
     }
 
     public mutating func record(_ setting: Bool?, for id: UInt64, now: TimeInterval) {
         guard devices == [id] else { return }
         value = setting
         checkedAt = now
+    }
+
+    public mutating func recordVideo(for id: UInt64, at stamp: TimeInterval) {
+        guard devices == [id], stamp > (lastVideoAt ?? 0) else { return }
+        lastVideoAt = stamp
+    }
+
+    // A failed settings query must not prevent rediscovery after a video loss.
+    // Recent video only permits a bounded discovery retry, never user input.
+    public func missingVideo(active: Bool, at now: TimeInterval) -> UInt64? {
+        guard !active, let devices, devices.count == 1 else { return nil }
+        let recent = lastVideoAt.map { (0..<35).contains(now - $0) } ?? false
+        return current(at:now) != nil || recent ? devices[0] : nil
     }
 
     public func current(at now: TimeInterval) -> Bool? {

@@ -4,7 +4,7 @@ import StreamCore
 let args = CommandLine.arguments
 do {
     guard args.count >= 2 else {
-        throw Failure("phonectl status | observe | home | pause | video | mcp | tap|swipe|scroll|key|type|sample|flow '<json>'")
+        throw Failure("phonectl status | observe | home | pause | video | mcp | tap|swipe|scroll|key|type|sample|flow|steer|hover '<json>'")
     }
     switch args[1] {
     case "--read-assistive-touch":
@@ -17,7 +17,7 @@ do {
         }
         try stream(fast:args.last == "--fast",local:args.last == "--local")
     default:
-        guard ["status","observe","sample","flow","tap","swipe","scroll","type","key","home","pause"].contains(args[1]), args.count <= 3 else {
+        guard ["status","observe","sample","flow","steer","hover","tap","swipe","scroll","type","key","home","pause"].contains(args[1]), args.count <= 3 else {
             throw Failure("invalid command")
         }
         var body = args.count == 3 ? try parse(Data(args[2].utf8)) : [:]
